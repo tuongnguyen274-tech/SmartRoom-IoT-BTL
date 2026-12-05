@@ -8,7 +8,7 @@ This runbook is based on the source in `SmartRoom_T15_LightOnly_CleanProject.zip
 
 Your `ipconfig` showed:
 
-- **Wi-Fi IPv4: `10.130.1.115`** — possible laptop LAN address for ESP32 HTTP connection *today*, provided both devices can reach each other.
+- **Wi-Fi IPv4: `10.95.146.42`** — possible laptop LAN address for ESP32 HTTP connection *today*, provided both devices can reach each other.
 - Wi-Fi subnet: `255.255.0.0`, gateway: `10.130.0.1`.
 - **Do not use `172.25.192.1`** — this is the WSL Hyper-V virtual adapter, not the Wi-Fi address.
 - Recheck with `ipconfig` on every new network. College/campus Wi-Fi can block device-to-device connections even when both devices have IP addresses. A trusted phone hotspot or private router is preferable.
@@ -68,7 +68,7 @@ Preferred method: switch to the old Gateway PowerShell window and press **Ctrl+C
 
 ```powershell
 # Replace 2828 with the ACTUAL PID found in step 2A.
-Stop-Process -Id 2828
+Stop-Process -Id <PID>
 ```
 
 **Do not run `Stop-Process -Name python`**; that could kill unrelated Python work. Re-check port 8000 with the find command from 2A.
@@ -92,7 +92,7 @@ Preferred method: go to its old bridge window and press **Ctrl+C**. If the termi
 
 ```powershell
 # Replace 12345 with the ACTUAL bridge PID from step 2C.
-Stop-Process -Id 12345
+Stop-Process -Id <PID>
 ```
 
 If multiple results belong to your Smart Room project, stop **each confirmed PID**. Do **not** stop Python processes belonging to other projects. Confirm 2C now prints nothing.
@@ -149,7 +149,7 @@ Enter the **CoreIOT Gateway token** when prompted (hidden). Verify local dashboa
 .\START_SMARTROOM_DEMO.ps1 -Mode RealWiFi
 ```
 
-The Gateway listens at `0.0.0.0:8000`; the ESP32 must connect to your **current** laptop Wi-Fi address, e.g. `http://10.130.1.115:8000` only if `ipconfig` still shows that address. The launcher creates a fresh demonstration database and shared bridge key for its subprocesses; your original `smartroom.db` is preserved.
+The Gateway listens at `0.0.0.0:8000`; the ESP32 must connect to your **current** laptop Wi-Fi address, e.g. `http://10.95.146.42:8000` only if `ipconfig` still shows that address. The launcher creates a fresh demonstration database and shared bridge key for its subprocesses; your original `smartroom.db` is preserved.
 
 **Option 3 — real ESP32 via USB Serial** (two windows; serial adapter **not included**):
 
@@ -190,12 +190,12 @@ The Gateway listens at `127.0.0.1:8000`. Run your verified USB-serial-to-HTTP ad
 
 ### Option A — ESP32 → Python Gateway directly over Wi-Fi HTTP
 
-Use `RealWiFi` launcher mode and ensure ESP32 + laptop are on the **same reachable LAN**, preferably a personal hotspot. Give the firmware your laptop Wi-Fi IP (`10.130.1.115` **only while unchanged**). Check Wi-Fi firewall; allow **TCP port 8000** on private network only. The board must issue these HTTP calls:
+Use `RealWiFi` launcher mode and ensure ESP32 + laptop are on the **same reachable LAN**, preferably a personal hotspot. Give the firmware your laptop Wi-Fi IP (`10.95.146.42` **only while unchanged**). Check Wi-Fi firewall; allow **TCP port 8000** on private network only. The board must issue these HTTP calls:
 
 **Real sensor (device ID `sensor-01`)**
 
 ```
-POST http://10.130.1.115:8000/api/telemetry
+POST http://10.95.146.42:8000/api/telemetry
 Content-Type: application/json
 X-Device-Key: dev-local-key
 
@@ -207,7 +207,7 @@ Successful response: `{"saved":true,"received_at":<milliseconds>}`.
 **Real light controller (device ID `actuator-01`)**
 
 ```
-GET http://10.130.1.115:8000/api/device/commands?device_id=actuator-01
+GET http://10.95.146.42:8000/api/device/commands?device_id=actuator-01
 X-Device-Key: dev-local-key
 ```
 
@@ -220,7 +220,7 @@ Example response:
 For each pending `light` command: change the physical output **first**, then ACK:
 
 ```
-POST http://10.130.1.115:8000/api/device/commands/<command-id>/ack
+POST http://10.95.146.42:8000/api/device/commands/<command-id>/ack
 Content-Type: application/json
 X-Device-Key: dev-local-key
 
