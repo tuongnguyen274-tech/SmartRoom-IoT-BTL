@@ -68,7 +68,7 @@ Preferred method: switch to the old Gateway PowerShell window and press **Ctrl+C
 
 ```powershell
 # Replace 2828 with the ACTUAL PID found in step 2A.
-Stop-Process -Id <PID>
+Stop-Process -Id 2828
 ```
 
 **Do not run `Stop-Process -Name python`**; that could kill unrelated Python work. Re-check port 8000 with the find command from 2A.
@@ -92,7 +92,7 @@ Preferred method: go to its old bridge window and press **Ctrl+C**. If the termi
 
 ```powershell
 # Replace 12345 with the ACTUAL bridge PID from step 2C.
-Stop-Process -Id <PID>
+Stop-Process -Id 12345
 ```
 
 If multiple results belong to your Smart Room project, stop **each confirmed PID**. Do **not** stop Python processes belonging to other projects. Confirm 2C now prints nothing.
