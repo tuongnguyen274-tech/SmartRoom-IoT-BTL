@@ -1,0 +1,204 @@
+"""Local Smart Room gateway with light-only commands and CoreIOT bridge state feed."""
+from __future__ import annotations
+
+import os
+import sqlite3
+import threading
+import time
+import uuid
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Literal
+
+from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
+
+ROOT = Path(__file__).resolve().parent
+DB_FILE = Path(os.environ.get('SMARTROOM_DB', str(ROOT.parent / 'smartroom.db')))
+DEVICE_KEY = os.environ.get('SMARTROOM_DEVICE_KEY', 'dev-local-key')
+app = FastAPI(title='Smart Room Local Gateway', version='0.1.0')
+_lock = threading.RLock()
+
+
+@contextmanager
+def db():
+    DB_FILE.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(DB_FILE, timeout=10)
+    con.row_factory = sqlite3.Row
+    try:
+        yield con
+    finally:
+        con.close()
+
+
+def init_database():
+    with _lock, db() as con:
+        con.executescript('''
+            CREATE TABLE IF NOT EXISTS telemetry (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                device_id TEXT NOT NULL,
+                temperature REAL NOT NULL,
+                humidity REAL NOT NULL,
+                received_at INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS commands (
+                id TEXT PRIMARY KEY,
+                device_id TEXT NOT NULL,
+                actuator TEXT NOT NULL,
+                state TEXT NOT NULL,
+                status TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+        ''')
+        con.commit()
+
+
+@app.on_event('startup')
+def startup():
+    init_database()
+
+
+class Telemetry(BaseModel):
+    device_id: str = Field(min_length=1, max_length=64, pattern=r'^[a-zA-Z0-9_-]+$')
+    temperature: float = Field(ge=-40, le=100)
+    humidity: float = Field(ge=0, le=100)
+
+
+class CommandRequest(BaseModel):
+    device_id: str = Field(min_length=1, max_length=64, pattern=r'^[a-zA-Z0-9_-]+$')
+    actuator: Literal['light']
+    state: Literal['ON', 'OFF']
+
+
+class AckRequest(BaseModel):
+    status: Literal['applied', 'failed']
+
+
+def device_auth(x_device_key: str | None = Header(default=None)):
+    if x_device_key != DEVICE_KEY:
+        raise HTTPException(status_code=401, detail='Invalid device key')
+
+
+@app.get('/')
+def dashboard():
+    return FileResponse(ROOT / 'static' / 'index.html')
+
+
+@app.get('/api/health')
+def health():
+    return {'status': 'ok', 'mode': 'local-gateway', 'coreiot_sync': 'bridge-supported'}
+
+
+@app.post('/api/telemetry', dependencies=[Depends(device_auth)])
+def ingest(payload: Telemetry):
+    received_at = int(time.time() * 1000)
+    with _lock, db() as con:
+        con.execute('INSERT INTO telemetry(device_id,temperature,humidity,received_at) VALUES(?,?,?,?)',
+                    (payload.device_id, payload.temperature, payload.humidity, received_at))
+        con.commit()
+    return {'saved': True, 'received_at': received_at}
+
+
+@app.get('/api/telemetry/latest')
+def latest():
+    with _lock, db() as con:
+        rows = con.execute('''SELECT t.device_id, t.temperature, t.humidity, t.received_at FROM telemetry t
+            JOIN (SELECT device_id, MAX(id) AS newest FROM telemetry GROUP BY device_id) s
+            ON t.device_id=s.device_id AND t.id=s.newest ORDER BY t.device_id''').fetchall()
+    return {'devices': [dict(r) for r in rows]}
+
+
+@app.get('/api/telemetry/history')
+def history(device_id: str = 'sensor-01', limit: int = 30):
+    limit = max(1, min(limit, 500))
+    with _lock, db() as con:
+        rows = con.execute('''SELECT device_id,temperature,humidity,received_at FROM telemetry
+            WHERE device_id=? ORDER BY id DESC LIMIT ?''', (device_id,limit)).fetchall()
+    return {'samples': list(reversed([dict(r) for r in rows]))}
+
+
+@app.post('/api/commands')
+def enqueue(cmd: CommandRequest):
+    command_id = uuid.uuid4().hex
+    now = int(time.time() * 1000)
+    with _lock, db() as con:
+        con.execute('INSERT INTO commands VALUES(?,?,?,?,?,?,?)',
+                    (command_id, cmd.device_id, cmd.actuator, cmd.state, 'pending',now,now))
+        con.commit()
+    return {'command_id': command_id, 'status': 'pending'}
+
+
+@app.get('/api/commands')
+def commands(device_id: str | None = None, limit: int = 30):
+    limit = max(1,min(limit,100))
+    with _lock, db() as con:
+        if device_id:
+            rows = con.execute('SELECT * FROM commands WHERE device_id=? ORDER BY created_at DESC LIMIT ?', (device_id,limit)).fetchall()
+        else:
+            rows = con.execute('SELECT * FROM commands ORDER BY created_at DESC LIMIT ?', (limit,)).fetchall()
+    return {'commands': [dict(r) for r in rows]}
+
+
+@app.get('/api/actuators/light')
+def light_state():
+    """Last acknowledged light action (never a merely queued command)."""
+    with _lock, db() as con:
+        row = con.execute("""SELECT id, device_id, state, status, updated_at
+            FROM commands WHERE device_id='actuator-01' AND actuator='light' AND status='applied'
+            ORDER BY updated_at DESC, rowid DESC LIMIT 1""").fetchone()
+    return {'device_id': 'actuator-01', 'actuator': 'light',
+            'confirmed': bool(row), 'state': row['state'] if row else None,
+            'command_id': row['id'] if row else None,
+            'updated_at': row['updated_at'] if row else None}
+
+
+@app.get('/api/device/commands', dependencies=[Depends(device_auth)])
+def pending(device_id: str):
+    with _lock, db() as con:
+        rows = con.execute('SELECT id,actuator,state FROM commands WHERE device_id=? AND status=? AND actuator=? ORDER BY created_at', (device_id,'pending','light')).fetchall()
+    return {'commands': [dict(r) for r in rows]}
+
+
+@app.post('/api/device/commands/{command_id}/ack', dependencies=[Depends(device_auth)])
+def ack(command_id: str, payload: AckRequest):
+    now = int(time.time()*1000)
+    with _lock, db() as con:
+        result = con.execute('UPDATE commands SET status=?,updated_at=? WHERE id=? AND status=?',
+                             (payload.status,now,command_id,'pending'))
+        con.commit()
+    if result.rowcount != 1:
+        raise HTTPException(status_code=404, detail='Pending command not found')
+    return {'ok':True,'status':payload.status}
+
+# Step 4: bridge-only command endpoints. Keep the existing dashboard API unchanged.
+import secrets
+
+
+def bridge_auth(x_bridge_key: str | None = Header(default=None)):
+    expected = os.environ.get('SMARTROOM_BRIDGE_KEY', '')
+    if not expected or not x_bridge_key or not secrets.compare_digest(x_bridge_key, expected):
+        raise HTTPException(status_code=401, detail='Invalid bridge key')
+
+
+@app.post('/api/bridge/commands', dependencies=[Depends(bridge_auth)])
+def bridge_enqueue(cmd: CommandRequest):
+    if cmd.device_id != 'actuator-01':
+        raise HTTPException(status_code=400, detail='Only actuator-01 is supported')
+    return enqueue(cmd)
+
+
+@app.get('/api/bridge/actuators/light', dependencies=[Depends(bridge_auth)])
+def bridge_light_state():
+    return light_state()
+
+
+@app.get('/api/bridge/commands/{command_id}', dependencies=[Depends(bridge_auth)])
+def bridge_command_status(command_id: str):
+    with _lock, db() as con:
+        row = con.execute('SELECT id,device_id,actuator,state,status FROM commands WHERE id=?',
+                          (command_id,)).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail='Command not found')
+    return dict(row)
