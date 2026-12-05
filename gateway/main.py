@@ -20,6 +20,12 @@ DEVICE_KEY = os.environ.get('SMARTROOM_DEVICE_KEY', 'dev-local-key')
 app = FastAPI(title='Smart Room Local Gateway', version='0.1.0')
 _lock = threading.RLock()
 
+# N06: demonstration thresholds; the recovery margin avoids repeated event flapping.
+TEMP_HIGH = float(os.environ.get('SMARTROOM_TEMP_HIGH', '30'))
+HUMIDITY_HIGH = float(os.environ.get('SMARTROOM_HUMIDITY_HIGH', '70'))
+HUMIDITY_LOW = float(os.environ.get('SMARTROOM_HUMIDITY_LOW', '30'))
+
+
 
 @contextmanager
 def db():
@@ -42,6 +48,21 @@ def init_database():
                 humidity REAL NOT NULL,
                 received_at INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                device_id TEXT NOT NULL,
+                event_type TEXT NOT NULL,
+                severity TEXT NOT NULL,
+                description TEXT NOT NULL,
+                trigger_value REAL NOT NULL,
+                threshold REAL NOT NULL,
+                status TEXT NOT NULL CHECK(status IN ('active','resolved')),
+                started_at INTEGER NOT NULL,
+                last_seen_at INTEGER NOT NULL,
+                resolved_at INTEGER
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_events_one_active
+                ON events(device_id, event_type) WHERE status='active';
             CREATE TABLE IF NOT EXISTS commands (
                 id TEXT PRIMARY KEY,
                 device_id TEXT NOT NULL,
@@ -91,12 +112,64 @@ def health():
     return {'status': 'ok', 'mode': 'local-gateway', 'coreiot_sync': 'bridge-supported'}
 
 
+def evaluate_events(con: sqlite3.Connection, data: Telemetry, now: int) -> None:
+    """Create one event per incident; resolve only after a safe recovery margin."""
+    rules = (
+        ('high_temperature', data.temperature, TEMP_HIGH,
+         data.temperature > TEMP_HIGH, data.temperature <= TEMP_HIGH - 1,
+         'Temperature above limit', 'warning'),
+        ('high_humidity', data.humidity, HUMIDITY_HIGH,
+         data.humidity > HUMIDITY_HIGH, data.humidity <= HUMIDITY_HIGH - 3,
+         'Humidity above limit', 'warning'),
+        ('low_humidity', data.humidity, HUMIDITY_LOW,
+         data.humidity < HUMIDITY_LOW, data.humidity >= HUMIDITY_LOW + 3,
+         'Humidity below limit', 'warning'),
+    )
+    for event_type, value, threshold, triggered, recovered, description, severity in rules:
+        current = con.execute('''SELECT id FROM events
+            WHERE device_id=? AND event_type=? AND status='active' ''',
+            (data.device_id, event_type)).fetchone()
+        if triggered:
+            if current:
+                con.execute('UPDATE events SET last_seen_at=? WHERE id=?', (now, current['id']))
+            else:
+                con.execute('''INSERT INTO events
+                    (device_id,event_type,severity,description,trigger_value,threshold,
+                     status,started_at,last_seen_at,resolved_at)
+                    VALUES (?,?,?,?,?,?,'active',?,?,NULL)''',
+                    (data.device_id, event_type, severity, description, value, threshold, now, now))
+        elif current and recovered:
+            con.execute('''UPDATE events SET status='resolved', resolved_at=?, last_seen_at=?
+                WHERE id=?''', (now, now, current['id']))
+
+
+@app.get('/api/events')
+def list_events(device_id: str | None = None, status: Literal['active', 'resolved'] | None = None,
+                limit: int = 100):
+    limit = max(1, min(limit, 500))
+    query = 'SELECT * FROM events WHERE 1=1'
+    args: list = []
+    if device_id:
+        query += ' AND device_id=?'
+        args.append(device_id)
+    if status:
+        query += ' AND status=?'
+        args.append(status)
+    query += ' ORDER BY started_at DESC, id DESC LIMIT ?'
+    args.append(limit)
+    with _lock, db() as con:
+        rows = con.execute(query, args).fetchall()
+        active_count = con.execute("SELECT COUNT(*) FROM events WHERE status='active'").fetchone()[0]
+    return {'events': [dict(r) for r in rows], 'active_count': active_count}
+
+
 @app.post('/api/telemetry', dependencies=[Depends(device_auth)])
 def ingest(payload: Telemetry):
     received_at = int(time.time() * 1000)
     with _lock, db() as con:
         con.execute('INSERT INTO telemetry(device_id,temperature,humidity,received_at) VALUES(?,?,?,?)',
                     (payload.device_id, payload.temperature, payload.humidity, received_at))
+        evaluate_events(con, payload, received_at)
         con.commit()
     return {'saved': True, 'received_at': received_at}
 
