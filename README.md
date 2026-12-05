@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # Smart Room Monitoring — Local Gateway (T10 + T15)
 
 Current implementation: **light-only**, no fan. The Local Dashboard and CoreIOT Gateway now share the last ACK-confirmed light state through `actuator-01` telemetry; CoreIOT RPC `setLight` also controls the local queue. Real ESP32 integration is still a separate step.
@@ -36,3 +37,6 @@ Three new windows inherit the same bridge key and CoreIOT token. Run it once onl
 Tests: `.\.venv\Scripts\python.exe -m pytest -q`.
 
 Security: demo device key and local commands are not production-grade; avoid exposing API or MQTT token. Port 1883 is not encrypted; use TLS on a verified supported endpoint where possible.
+=======
+# SmartRoom-IoT-BTL
+>>>>>>> 99b6a2bc2b8d356928ac858a00803e7d35beec79
