@@ -20,10 +20,47 @@ DEVICE_KEY = os.environ.get('SMARTROOM_DEVICE_KEY', 'dev-local-key')
 app = FastAPI(title='Smart Room Local Gateway', version='0.1.0')
 _lock = threading.RLock()
 
-# N06: demonstration thresholds; the recovery margin avoids repeated event flapping.
-TEMP_HIGH = float(os.environ.get('SMARTROOM_TEMP_HIGH', '30'))
-HUMIDITY_HIGH = float(os.environ.get('SMARTROOM_HUMIDITY_HIGH', '70'))
-HUMIDITY_LOW = float(os.environ.get('SMARTROOM_HUMIDITY_LOW', '30'))
+# N06 / teammate's synthetic training labels (tinyml_training/generate_dataset.py).
+# These are deterministic threshold labels, not TinyML model inference.
+TEMP_WARNING = 30.0
+TEMP_DANGER = 40.0
+HUMIDITY_DRY = 30.0
+HUMIDITY_WARNING = 60.0
+HUMIDITY_DANGER = 70.0
+
+
+def classify_room(temperature: float, humidity: float) -> str:
+    """Match teammate's training-data classifier; priority DANGER > WARNING > NORMAL."""
+    if temperature >= TEMP_DANGER or humidity >= HUMIDITY_DANGER:
+        return 'DANGER'
+    if (temperature >= TEMP_WARNING or humidity < HUMIDITY_DRY
+            or humidity >= HUMIDITY_WARNING):
+        return 'WARNING'
+    return 'NORMAL'
+
+
+def classify_temperature(temperature: float) -> str:
+    if temperature >= TEMP_DANGER:
+        return 'DANGER'
+    if temperature >= TEMP_WARNING:
+        return 'WARNING'
+    return 'NORMAL'
+
+
+def classify_humidity(humidity: float) -> str:
+    if humidity >= HUMIDITY_DANGER:
+        return 'DANGER'
+    if humidity < HUMIDITY_DRY or humidity >= HUMIDITY_WARNING:
+        return 'WARNING'
+    return 'NORMAL'
+
+
+def enriched_telemetry(row: sqlite3.Row) -> dict:
+    result = dict(row)
+    result['status'] = classify_room(result['temperature'], result['humidity'])
+    result['temperature_status'] = classify_temperature(result['temperature'])
+    result['humidity_status'] = classify_humidity(result['humidity'])
+    return result
 
 
 
@@ -73,6 +110,10 @@ def init_database():
                 updated_at INTEGER NOT NULL
             );
         ''')
+        # Backward-compatible migration for databases created by the older Gateway.
+        columns = {r['name'] for r in con.execute('PRAGMA table_info(telemetry)')}
+        if 'tinyml_label' not in columns:
+            con.execute('ALTER TABLE telemetry ADD COLUMN tinyml_label TEXT')
         con.commit()
 
 
@@ -85,6 +126,8 @@ class Telemetry(BaseModel):
     device_id: str = Field(min_length=1, max_length=64, pattern=r'^[a-zA-Z0-9_-]+$')
     temperature: float = Field(ge=-40, le=100)
     humidity: float = Field(ge=0, le=100)
+    # Inference performed by the ESP32, not recomputed by this Gateway.
+    tinyml_label: Literal['NORMAL', 'WARNING', 'DANGER'] | None = None
 
 
 class CommandRequest(BaseModel):
@@ -113,25 +156,28 @@ def health():
 
 
 def evaluate_events(con: sqlite3.Connection, data: Telemetry, now: int) -> None:
-    """Create one event per incident; resolve only after a safe recovery margin."""
+    # Store per-cause incidents; update severity at DANGER and resolve on recovery.
     rules = (
-        ('high_temperature', data.temperature, TEMP_HIGH,
-         data.temperature > TEMP_HIGH, data.temperature <= TEMP_HIGH - 1,
-         'Temperature above limit', 'warning'),
-        ('high_humidity', data.humidity, HUMIDITY_HIGH,
-         data.humidity > HUMIDITY_HIGH, data.humidity <= HUMIDITY_HIGH - 3,
-         'Humidity above limit', 'warning'),
-        ('low_humidity', data.humidity, HUMIDITY_LOW,
-         data.humidity < HUMIDITY_LOW, data.humidity >= HUMIDITY_LOW + 3,
-         'Humidity below limit', 'warning'),
+        ('high_temperature', data.temperature, TEMP_WARNING,
+         data.temperature >= TEMP_WARNING, data.temperature < TEMP_WARNING,
+         'High temperature', classify_temperature(data.temperature)),
+        ('high_humidity', data.humidity, HUMIDITY_WARNING,
+         data.humidity >= HUMIDITY_WARNING, data.humidity < HUMIDITY_WARNING,
+         'High humidity', classify_humidity(data.humidity)),
+        ('low_humidity', data.humidity, HUMIDITY_DRY,
+         data.humidity < HUMIDITY_DRY, data.humidity >= HUMIDITY_DRY,
+         'Low humidity', 'WARNING'),
     )
     for event_type, value, threshold, triggered, recovered, description, severity in rules:
-        current = con.execute('''SELECT id FROM events
+        current = con.execute('''SELECT id,severity FROM events
             WHERE device_id=? AND event_type=? AND status='active' ''',
             (data.device_id, event_type)).fetchone()
         if triggered:
             if current:
-                con.execute('UPDATE events SET last_seen_at=? WHERE id=?', (now, current['id']))
+                # Avoid duplicate events; preserve the highest reached severity.
+                max_severity = 'DANGER' if 'DANGER' in (current['severity'].upper(), severity) else 'WARNING'
+                con.execute('UPDATE events SET last_seen_at=?, severity=? WHERE id=?',
+                            (now, max_severity, current['id']))
             else:
                 con.execute('''INSERT INTO events
                     (device_id,event_type,severity,description,trigger_value,threshold,
@@ -167,29 +213,29 @@ def list_events(device_id: str | None = None, status: Literal['active', 'resolve
 def ingest(payload: Telemetry):
     received_at = int(time.time() * 1000)
     with _lock, db() as con:
-        con.execute('INSERT INTO telemetry(device_id,temperature,humidity,received_at) VALUES(?,?,?,?)',
-                    (payload.device_id, payload.temperature, payload.humidity, received_at))
+        con.execute('INSERT INTO telemetry(device_id,temperature,humidity,received_at,tinyml_label) VALUES(?,?,?,?,?)',
+                    (payload.device_id, payload.temperature, payload.humidity, received_at, payload.tinyml_label))
         evaluate_events(con, payload, received_at)
         con.commit()
-    return {'saved': True, 'received_at': received_at}
+    return {'saved': True, 'received_at': received_at, 'status': classify_room(payload.temperature, payload.humidity), 'tinyml_label': payload.tinyml_label}
 
 
 @app.get('/api/telemetry/latest')
 def latest():
     with _lock, db() as con:
-        rows = con.execute('''SELECT t.device_id, t.temperature, t.humidity, t.received_at FROM telemetry t
+        rows = con.execute('''SELECT t.device_id, t.temperature, t.humidity, t.received_at, t.tinyml_label FROM telemetry t
             JOIN (SELECT device_id, MAX(id) AS newest FROM telemetry GROUP BY device_id) s
             ON t.device_id=s.device_id AND t.id=s.newest ORDER BY t.device_id''').fetchall()
-    return {'devices': [dict(r) for r in rows]}
+    return {'devices': [enriched_telemetry(r) for r in rows]}
 
 
 @app.get('/api/telemetry/history')
 def history(device_id: str = 'sensor-01', limit: int = 30):
     limit = max(1, min(limit, 500))
     with _lock, db() as con:
-        rows = con.execute('''SELECT device_id,temperature,humidity,received_at FROM telemetry
+        rows = con.execute('''SELECT device_id,temperature,humidity,received_at,tinyml_label FROM telemetry
             WHERE device_id=? ORDER BY id DESC LIMIT ?''', (device_id,limit)).fetchall()
-    return {'samples': list(reversed([dict(r) for r in rows]))}
+    return {'samples': list(reversed([enriched_telemetry(r) for r in rows]))}
 
 
 @app.post('/api/commands')

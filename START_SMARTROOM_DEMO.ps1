@@ -7,7 +7,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $root
 $python = Join-Path $root '.venv\Scripts\python.exe'
-if (-not (Test-Path $python)) { throw 'Python venv not found. Run setup from README_DEMO_REAL_HARDWARE.md.' }
+if (-not (Test-Path $python)) { throw 'Python venv not found. Run setup from README.md.' }
 if (-not (Test-Path (Join-Path $root 'gateway\main.py'))) { throw 'gateway/main.py not found. Copy this script to the SmartRoom_BTL_Starter project root.' }
 
 $existing = Get-NetTCPConnection -LocalPort 8000 -State Listen -ErrorAction SilentlyContinue
@@ -37,7 +37,7 @@ Write-Host "Demo database: $env:SMARTROOM_DB"
 Write-Host 'Bridge key generated and shared via process environment (not clipboard).'
 if ($Mode -eq 'RealWiFi') {
     Write-Warning 'Port 8000 is reachable on available interfaces if the firewall allows. Only use a trusted PRIVATE LAN.'
-    Write-Host 'Check ipconfig for the CURRENT Wi-Fi IPv4 address; earlier value was 10.130.1.115.'
+    Write-Host 'Check ipconfig for the CURRENT Wi-Fi IPv4 address; last known value was 10.95.146.42 (verify with ipconfig).'
 }
 
 Start-Process powershell.exe -WorkingDirectory $root -ArgumentList @(

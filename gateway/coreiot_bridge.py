@@ -239,7 +239,11 @@ def run():
                         continue
                     publish_confirmed(client, TELEMETRY_TOPIC,
                                       {device: [{'ts': timestamp, 'values':
-                                                 {'temperature': row['temperature'], 'humidity': row['humidity']}}]})
+                                                 {'temperature': row['temperature'], 'humidity': row['humidity'],
+                                                  'roomStatus': row['status'],
+                                                  'temperatureStatus': row['temperature_status'],
+                                                  'humidityStatus': row['humidity_status'],
+                                                  **({'tinymlLabel': row['tinyml_label']} if row.get('tinyml_label') else {})}}]})
                     last_sent[device] = timestamp
                     print(f'[SYNC] {device} temp={row["temperature"]} hum={row["humidity"]}', flush=True)
                 # Both locally initiated and cloud-initiated commands reach the same

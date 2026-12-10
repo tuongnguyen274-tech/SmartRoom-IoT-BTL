@@ -1,29 +1,52 @@
-
-# Python
+@'
+# Python environment and caches
 .venv/
 venv/
 __pycache__/
-*.pyc
+*.py[cod]
 .pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
 
-# Local database
+# Local databases
 *.db
 *.sqlite
 *.sqlite3
+*.db-wal
+*.db-shm
+*.db-journal
 
-# Secrets
+# Secrets and credentials
 .env
 .env.*
 !.env.example
 *.pem
 *.key
 secrets.json
+credentials.json
 
-# Local tools
+# IDE and build files
 .vscode/
 .idea/
-
-# Build outputs
 .pio/
 build/
 dist/
+
+# Logs and temporary files
+*.log
+*.tmp
+*.bak
+*.zip
+Thumbs.db
+
+# Old project documentation
+CHANGELOG_T15_LIGHT_ONLY.md
+README_DEMO_REAL_HARDWARE.md
+README_N06_EVENT_DETECTION.md
+README_SMARTROOM_DEMO_START_TO_FINISH.md
+README_STATUS_LEVELS.md
+STEP2_COREIOT.md
+STEP4_README.md
+'@ | Set-Content -Encoding UTF8 .gitignore

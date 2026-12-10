@@ -29,8 +29,8 @@ def test_n06_detect_deduplicate_resolve_and_recur():
                 assert len(client.get('/api/events').json()['events']) == 2
                 # Margins prevent flapping near the boundary.
                 assert send(client, 29.5, 68).status_code == 200
-                assert client.get('/api/events').json()['active_count'] == 2
-                assert send(client, 28, 60).status_code == 200
+                assert client.get('/api/events').json()['active_count'] == 1
+                assert send(client, 28, 50).status_code == 200
                 assert client.get('/api/events').json()['active_count'] == 0
                 assert all(e['resolved_at'] is not None for e in client.get('/api/events').json()['events'])
                 assert send(client, 32, 50).status_code == 200
